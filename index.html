@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-<title>تسجيل الحضور — تعليمات الترعة</title>
+<title>حضور وانصراف الترعة</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
 
@@ -177,6 +177,7 @@
     employeeSelect.value = name;
     document.getElementById("welcomeText").textContent = `أهلاً ${name} 👋`;
     loadLastAction(name);
+    refreshPermissionButton();
   }
 
   function logout() {
@@ -238,11 +239,14 @@
         check_out: "انصراف",
         leave: "إجازة اليوم",
         permission: "استئذان",
+        permission_out: "بدء استئذان خروج",
+        permission_return: "العودة من الاستئذان",
         delay: "تأخير"
       };
       const label = labels[type] || type;
       setStatus(`تم تسجيل ${label} بنجاح — ${formatTime(new Date())}`, "success");
       await loadLastAction(employee);
+      if (typeof refreshPermissionButton === "function") await refreshPermissionButton();
     } catch (err) {
       console.error(err);
       setStatus("حصل خطأ، حاول تاني (تأكد من الاتصال بالإنترنت)", "error");
@@ -283,9 +287,9 @@
         check_in: "حضور",
         check_out: "انصراف",
         leave: "إجازة",
-        permission: data.durationMinutes === "no_return"
-          ? "استئذان بدون عودة"
-          : `استئذان (${data.durationMinutes} دقيقة)`
+        permission_out: "بدأ استئذان خروج",
+        permission_return: "عودة من الاستئذان",
+        permission: "استئذان قديم"
       };
       const label = labels[data.type] || data.type;
       const ts = data.timestamp ? data.timestamp.toDate() : new Date(data.clientTime);
@@ -359,65 +363,72 @@
   });
 
   // ---------------------------------------------------------------
-  // زرار الاستئذان + نافذة اختيار المدة
+  // الاستئذان: تسجيل وقت الخروج ثم وقت العودة وحساب المدة بالتقرير
   // ---------------------------------------------------------------
   const permissionBtn = document.getElementById("permissionBtn");
   const permissionModal = document.getElementById("permissionModal");
-  const modalCancelBtn = document.getElementById("modalCancelBtn");
+  const permissionReason = document.getElementById("permissionReason");
+  const permissionSaveBtn = document.getElementById("permissionSaveBtn");
+  const permissionCancelBtn = document.getElementById("permissionCancelBtn");
 
-  permissionBtn.addEventListener("click", () => {
+  async function getOpenPermission(employee) {
+    const q = query(collection(db, EVENTS_COLLECTION), where("employeeName", "==", employee), orderBy("timestamp", "desc"), limit(30));
+    const snap = await getDocs(q);
+    const events = snap.docs.map(d => d.data());
+    const lastStart = events.find(e => e.type === "permission_out");
+    const lastReturn = events.find(e => e.type === "permission_return");
+    return lastStart && (!lastReturn || new Date(lastStart.clientTime) > new Date(lastReturn.clientTime)) ? lastStart : null;
+  }
+
+  async function refreshPermissionButton() {
     const employee = employeeSelect.value;
-    if (!employee) {
-      setStatus("اختر اسمك الأول من القائمة", "error");
-      return;
+    if (!employee) return;
+    try {
+      const open = await getOpenPermission(employee);
+      permissionBtn.textContent = open ? "↩ تسجيل العودة من الاستئذان" : "🕐 استئذان خروج";
+      permissionBtn.dataset.open = open ? "1" : "0";
+    } catch (err) { console.error("تعذر التحقق من الاستئذان المفتوح", err); }
+  }
+
+  permissionBtn.addEventListener("click", async () => {
+    const employee = employeeSelect.value;
+    if (!employee) { setStatus("اختر اسمك أولاً", "error"); return; }
+    permissionBtn.disabled = true;
+    try {
+      const open = await getOpenPermission(employee);
+      if (open) {
+        await recordEvent("permission_return", { reason: open.reason || "استئذان" });
+        setStatus("تم تسجيل العودة. سيتم حساب مدة الاستئذان تلقائيًا في التقرير.", "success");
+      } else {
+        permissionReason.value = "";
+        permissionModal.classList.add("show");
+        setTimeout(() => permissionReason.focus(), 50);
+      }
+    } catch (err) {
+      console.error(err);
+      setStatus("تعذر التحقق من حالة الاستئذان. حاول مرة أخرى.", "error");
+    } finally {
+      permissionBtn.disabled = false;
+      await refreshPermissionButton();
     }
-    permissionModal.classList.add("show");
   });
 
-  modalCancelBtn.addEventListener("click", () => {
+  permissionCancelBtn.addEventListener("click", () => permissionModal.classList.remove("show"));
+  permissionModal.addEventListener("click", e => { if (e.target === permissionModal) permissionModal.classList.remove("show"); });
+  permissionSaveBtn.addEventListener("click", async () => {
+    const reason = permissionReason.value.trim();
+    if (!reason) { setStatus("اكتب سبب الاستئذان أولاً", "error"); return; }
+    permissionSaveBtn.disabled = true;
+    await recordEvent("permission_out", { reason });
+    permissionSaveBtn.disabled = false;
     permissionModal.classList.remove("show");
-  });
-
-  permissionModal.addEventListener("click", (e) => {
-    if (e.target === permissionModal) permissionModal.classList.remove("show");
-  });
-
-  document.querySelectorAll(".modal-option").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const duration = btn.dataset.duration; // "no_return" أو عدد الدقائق كنص
-      permissionModal.classList.remove("show");
-      await recordEvent("permission", { durationMinutes: duration });
-    });
+    await refreshPermissionButton();
   });
 
   // ---------------------------------------------------------------
   // زرار الخروج
   // ---------------------------------------------------------------
   document.getElementById("logoutBtn").addEventListener("click", logout);
-
-  // ---------------------------------------------------------------
-  // زرار إعدادات الأدمن: يفتح نافذة فيها روابط التقرير وإدارة الموظفين
-  // ---------------------------------------------------------------
-  const adminBtn = document.getElementById("adminBtn");
-  const adminBtnLogin = document.getElementById("adminBtnLogin");
-  const adminModal = document.getElementById("adminModal");
-  const adminModalCancelBtn = document.getElementById("adminModalCancelBtn");
-
-  adminBtn.addEventListener("click", () => {
-    adminModal.classList.add("show");
-  });
-
-  adminBtnLogin.addEventListener("click", () => {
-    adminModal.classList.add("show");
-  });
-
-  adminModalCancelBtn.addEventListener("click", () => {
-    adminModal.classList.remove("show");
-  });
-
-  adminModal.addEventListener("click", (e) => {
-    if (e.target === adminModal) adminModal.classList.remove("show");
-  });
 
   // ---------------------------------------------------------------
   // تشغيل أولي: تحميل الموظفين، ومحاولة استرجاع جلسة سابقة
@@ -450,16 +461,16 @@
 
 <style>
   :root {
-    --bg: #1f2a24;
-    --surface: #2a362e;
-    --surface-raised: #344139;
-    --paper: #f5f1e8;
-    --paper-dim: #cfc9b8;
-    --sage: #8fa876;
-    --sage-bright: #a4c187;
-    --clay: #c97b5b;
-    --clay-bright: #db8d6c;
-    --line: #3f4d43;
+    --bg: #eef7f7;
+    --surface: #ffffff;
+    --surface-raised: #f2f7fa;
+    --paper: #183b46;
+    --paper-dim: #607982;
+    --sage: #19a88b;
+    --sage-bright: #138b73;
+    --clay: #f39a4a;
+    --clay-bright: #c66a22;
+    --line: #d9e7e8;
   }
 
   * { box-sizing: border-box; }
@@ -478,9 +489,7 @@
     align-items: center;
     justify-content: center;
     padding: 24px 16px;
-    background-image:
-      radial-gradient(circle at 15% 10%, rgba(143,168,118,0.08), transparent 40%),
-      radial-gradient(circle at 85% 90%, rgba(201,123,91,0.07), transparent 45%);
+    background-image: radial-gradient(circle at 15% 10%, rgba(25,168,139,0.12), transparent 40%), radial-gradient(circle at 85% 90%, rgba(243,154,74,0.12), transparent 45%);
   }
 
   .card {
@@ -490,7 +499,7 @@
     border: 1px solid var(--line);
     border-radius: 20px;
     padding: 32px 24px 28px;
-    box-shadow: 0 20px 60px rgba(0,0,0,0.35);
+    box-shadow: 0 18px 48px rgba(21,73,82,0.12);
   }
 
   .eyebrow {
@@ -593,14 +602,14 @@
 
   #checkInBtn {
     background: var(--sage);
-    color: #16201a;
+    color: #ffffff;
   }
 
   #checkInBtn:hover:not(:disabled) { filter: brightness(1.08); }
 
   #checkOutBtn {
     background: var(--clay);
-    color: #241209;
+    color: #ffffff;
   }
 
   #checkOutBtn:hover:not(:disabled) { filter: brightness(1.08); }
@@ -844,16 +853,14 @@
 <!-- شاشة تسجيل الدخول -->
 <div class="card" id="loginScreen">
   <div class="eyebrow">
-    <span class="farm-name">تعليمات الترعة</span>
+    <span class="farm-name">حضور وانصراف الترعة</span>
     <span class="clock" id="clock">--:--:--</span>
   </div>
   <div class="date-line" id="dateLine"></div>
 
   <div class="logged-in-row">
     <h1>تسجيل الدخول</h1>
-    <div class="header-actions">
-      <button class="admin-btn" id="adminBtnLogin" title="إعدادات الأدمن">⚙️</button>
-    </div>
+
   </div>
 
   <label for="loginNameSelect">اسمك</label>
@@ -879,7 +886,7 @@
 <!-- الصفحة الرئيسية بعد تسجيل الدخول -->
 <div class="card" id="mainCard" style="display:none;">
   <div class="eyebrow">
-    <span class="farm-name">تعليمات الترعة</span>
+    <span class="farm-name">حضور وانصراف الترعة</span>
     <span class="clock" id="clockMain">--:--:--</span>
   </div>
   <div class="date-line" id="dateLineMain"></div>
@@ -887,7 +894,6 @@
   <div class="logged-in-row">
     <h1 id="welcomeText">سجّل حضورك أو انصرافك</h1>
     <div class="header-actions">
-      <button class="admin-btn" id="adminBtn" title="إعدادات الأدمن">⚙️</button>
       <button class="logout-btn" id="logoutBtn">خروج</button>
     </div>
   </div>
@@ -926,17 +932,15 @@
   </div>
 </div>
 
-<!-- نافذة اختيار نوع الاستئذان -->
+<!-- نافذة بدء الاستئذان -->
 <div class="modal-overlay" id="permissionModal">
   <div class="modal-card">
-    <h2>نوع الاستئذان</h2>
-    <div class="modal-options">
-      <button class="modal-option" data-duration="no_return">استئذان بدون عودة</button>
-      <button class="modal-option" data-duration="30">نص ساعة (30 دقيقة)</button>
-      <button class="modal-option" data-duration="60">ساعة</button>
-      <button class="modal-option" data-duration="120">ساعتين</button>
-    </div>
-    <button class="modal-cancel" id="modalCancelBtn">إلغاء</button>
+    <h2>تسجيل استئذان خروج</h2>
+    <p style="margin:0 0 12px;color:var(--paper-dim);font-size:13px;">اكتب سبب الخروج، ثم اضغط تسجيل الخروج. عند العودة اضغط زر الاستئذان مرة أخرى لتسجيل العودة وحساب المدة تلقائيًا.</p>
+    <label for="permissionReason">سبب الاستئذان</label>
+    <input id="permissionReason" type="text" maxlength="120" placeholder="مثال: إحضار شيء من الخارج" style="width:100%;padding:13px;border:1px solid var(--line);border-radius:10px;font:inherit;box-sizing:border-box;margin-bottom:12px;">
+    <button class="modal-option" id="permissionSaveBtn">تسجيل الخروج للاستئذان</button>
+    <button class="modal-cancel" id="permissionCancelBtn">إلغاء</button>
   </div>
 </div>
 

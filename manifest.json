@@ -1,15 +1,15 @@
 {
-  "name": "نظام حضور وانصراف الموظفين",
-  "short_name": "الحضور والانصراف",
-  "description": "نظام إلكتروني لإدارة حضور وانصراف الموظفين وتسجيل مواعيد الدخول والخروج.",
+  "name": "حضور وانصراف الترعة",
+  "short_name": "حضور وانصراف الترعة",
+  "description": "تطبيق حضور وانصراف الموظفين وإدارة ساعات العمل الفعلية.",
   "lang": "ar",
   "dir": "rtl",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#ffffff",
-  "theme_color": "#1976d2",
+  "background_color": "#eef7f7",
+  "theme_color": "#19a88b",
   "categories": [
     "business",
     "productivity"

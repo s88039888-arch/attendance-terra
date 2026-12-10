@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>التقرير الأسبوعي — تعليمات الترعة</title>
+<title>تقارير حضور وانصراف الترعة</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -13,16 +13,16 @@
 
 <style>
   :root {
-    --bg: #1f2a24;
-    --surface: #2a362e;
-    --surface-raised: #344139;
-    --paper: #f5f1e8;
-    --paper-dim: #cfc9b8;
-    --sage: #8fa876;
-    --sage-bright: #a4c187;
-    --clay: #c97b5b;
-    --clay-bright: #db8d6c;
-    --line: #3f4d43;
+    --bg: #eef7f7;
+    --surface: #ffffff;
+    --surface-raised: #f2f7fa;
+    --paper: #183b46;
+    --paper-dim: #607982;
+    --sage: #19a88b;
+    --sage-bright: #138b73;
+    --clay: #f39a4a;
+    --clay-bright: #c66a22;
+    --line: #d9e7e8;
   }
 
   * { box-sizing: border-box; }
@@ -47,7 +47,7 @@
     border-radius: 20px;
     padding: 24px;
     margin-bottom: 20px;
-    box-shadow: 0 20px 60px rgba(0,0,0,0.25);
+    box-shadow: 0 18px 48px rgba(21,73,82,0.10);
   }
 
   h1 {
@@ -243,7 +243,7 @@
 
   <div class="card">
     <h1>📊 التقرير الأسبوعي للحضور والانصراف</h1>
-    <div class="sub">تعليمات الترعة</div>
+    <div class="sub">حضور وانصراف الترعة</div>
     <div id="connStatus" class="conn-status loading">جاري التحقق من الاتصال بقاعدة البيانات...</div>
 
     <div class="controls">
@@ -453,17 +453,30 @@
         const checkIn = dayEvents.find((e) => e.type === "check_in");
         const checkOut = [...dayEvents].reverse().find((e) => e.type === "check_out");
         const delays = dayEvents.filter((e) => e.type === "delay");
-        const permissions = dayEvents.filter((e) => e.type === "permission");
+        const permissionStarts = dayEvents.filter((e) => e.type === "permission_out");
+        const permissionReturns = dayEvents.filter((e) => e.type === "permission_return");
+        const legacyPermissions = dayEvents.filter((e) => e.type === "permission");
         const leaves = dayEvents.filter((e) => e.type === "leave");
 
         delays.forEach((d) => { totalDelayMinutes += Number(d.delayMinutes) || 0; });
-        permissions.forEach((p) => {
-          const dur = p.durationMinutes;
-          if (dur === "no_return") {
-            // استئذان بدون عودة: نحسبه لاحقًا كخصم كامل لو مفيش انصراف مسجل
+        const permissionNotes = [];
+        let returnIndex = 0;
+        permissionStarts.forEach((start) => {
+          const startTime = eventDateObj(start);
+          const nextReturn = permissionReturns.find((ret, idx) => idx >= returnIndex && eventDateObj(ret) >= startTime);
+          if (nextReturn) {
+            const minutes = Math.max(0, Math.round((eventDateObj(nextReturn) - startTime) / 60000));
+            totalPermissionMinutes += minutes;
+            permissionNotes.push(`${start.reason || "استئذان"}: ${minutes} دقيقة`);
+            returnIndex = permissionReturns.indexOf(nextReturn) + 1;
           } else {
-            totalPermissionMinutes += Number(dur) || 0;
+            permissionNotes.push(`استئذان مفتوح: ${start.reason || "بدون تحديد"} (بانتظار تسجيل العودة)`);
           }
+        });
+        legacyPermissions.forEach(p => {
+          const dur = p.durationMinutes;
+          if (dur !== "no_return") totalPermissionMinutes += Number(dur) || 0;
+          permissionNotes.push(dur === "no_return" ? "استئذان قديم بدون عودة" : `استئذان قديم ${dur} د`);
         });
         if (leaves.length > 0) leaveDays += 1;
 
@@ -489,7 +502,7 @@
             hours,
             noCheckout,
             delayMin: delays.reduce((s, d) => s + (Number(d.delayMinutes) || 0), 0),
-            permissionNote: permissions.map(p => p.durationMinutes === "no_return" ? "استئذان بدون عودة" : `استئذان ${p.durationMinutes} د`).join("، ")
+            permissionNote: permissionNotes.join("، ")
           });
         } else if (leaves.length > 0) {
           dayDetails.push({ date: dayKey, leave: true });
