@@ -177,7 +177,7 @@
     employeeSelect.value = name;
     document.getElementById("welcomeText").textContent = `أهلاً ${name} 👋`;
     loadLastAction(name);
-    refreshPermissionButton();
+    refreshPermissionState();
   }
 
   function logout() {
@@ -239,14 +239,11 @@
         check_out: "انصراف",
         leave: "إجازة اليوم",
         permission: "استئذان",
-        permission_out: "بدء استئذان خروج",
-        permission_return: "العودة من الاستئذان",
         delay: "تأخير"
       };
       const label = labels[type] || type;
       setStatus(`تم تسجيل ${label} بنجاح — ${formatTime(new Date())}`, "success");
       await loadLastAction(employee);
-      if (typeof refreshPermissionButton === "function") await refreshPermissionButton();
     } catch (err) {
       console.error(err);
       setStatus("حصل خطأ، حاول تاني (تأكد من الاتصال بالإنترنت)", "error");
@@ -287,9 +284,9 @@
         check_in: "حضور",
         check_out: "انصراف",
         leave: "إجازة",
-        permission_out: "بدأ استئذان خروج",
-        permission_return: "عودة من الاستئذان",
-        permission: "استئذان قديم"
+        permission_out: "خروج استئذان (بانتظار العودة)",
+        permission_return: `عودة من الاستئذان (${data.durationMinutes || 0} دقيقة)`,
+        permission: data.durationMinutes === "no_return" ? "استئذان بدون عودة" : `استئذان (${data.durationMinutes} دقيقة)`
       };
       const label = labels[data.type] || data.type;
       const ts = data.timestamp ? data.timestamp.toDate() : new Date(data.clientTime);
@@ -363,66 +360,84 @@
   });
 
   // ---------------------------------------------------------------
-  // الاستئذان: تسجيل وقت الخروج ثم وقت العودة وحساب المدة بالتقرير
+  // الاستئذان الفعلي: تسجيل خروج وعودة وحساب المدة تلقائياً
   // ---------------------------------------------------------------
   const permissionBtn = document.getElementById("permissionBtn");
   const permissionModal = document.getElementById("permissionModal");
   const permissionReason = document.getElementById("permissionReason");
   const permissionSaveBtn = document.getElementById("permissionSaveBtn");
   const permissionCancelBtn = document.getElementById("permissionCancelBtn");
+  let openPermissionEvent = null;
 
-  async function getOpenPermission(employee) {
-    const q = query(collection(db, EVENTS_COLLECTION), where("employeeName", "==", employee), orderBy("timestamp", "desc"), limit(30));
+  async function findOpenPermission(employee) {
+    const q = query(collection(db, EVENTS_COLLECTION), where("employeeName", "==", employee), orderBy("timestamp", "desc"), limit(100));
     const snap = await getDocs(q);
-    const events = snap.docs.map(d => d.data());
-    const lastStart = events.find(e => e.type === "permission_out");
-    const lastReturn = events.find(e => e.type === "permission_return");
-    return lastStart && (!lastReturn || new Date(lastStart.clientTime) > new Date(lastReturn.clientTime)) ? lastStart : null;
+    const events = snap.docs.map(d => ({ id: d.id, ...d.data() })).reverse();
+    let opened = null;
+    for (const ev of events) {
+      if (ev.type === "permission_out") opened = ev;
+      if (ev.type === "permission_return" && opened && ev.permissionStartId === opened.id) opened = null;
+    }
+    return opened;
   }
 
-  async function refreshPermissionButton() {
+  async function refreshPermissionState() {
     const employee = employeeSelect.value;
     if (!employee) return;
     try {
-      const open = await getOpenPermission(employee);
-      permissionBtn.textContent = open ? "↩ تسجيل العودة من الاستئذان" : "🕐 استئذان خروج";
-      permissionBtn.dataset.open = open ? "1" : "0";
-    } catch (err) { console.error("تعذر التحقق من الاستئذان المفتوح", err); }
+      openPermissionEvent = await findOpenPermission(employee);
+      permissionBtn.textContent = openPermissionEvent ? "↩ تسجيل العودة من الاستئذان" : "🕐 استئذان خروج";
+    } catch (e) { console.error("تعذر التحقق من الاستئذان المفتوح", e); }
   }
 
   permissionBtn.addEventListener("click", async () => {
     const employee = employeeSelect.value;
-    if (!employee) { setStatus("اختر اسمك أولاً", "error"); return; }
+    if (!employee) return setStatus("تعذر تحديد الموظف", "error");
     permissionBtn.disabled = true;
     try {
-      const open = await getOpenPermission(employee);
-      if (open) {
-        await recordEvent("permission_return", { reason: open.reason || "استئذان" });
-        setStatus("تم تسجيل العودة. سيتم حساب مدة الاستئذان تلقائيًا في التقرير.", "success");
+      await refreshPermissionState();
+      if (openPermissionEvent) {
+        const start = new Date(openPermissionEvent.clientTime);
+        const minutes = Math.max(0, Math.round((Date.now() - start.getTime()) / 60000));
+        if (!confirm(`تسجيل العودة الآن؟ مدة الاستئذان حتى الآن ${minutes} دقيقة.`)) return;
+        await addDoc(collection(db, EVENTS_COLLECTION), {
+          employeeName: employee, type: "permission_return", permissionStartId: openPermissionEvent.id,
+          durationMinutes: minutes, timestamp: serverTimestamp(), clientTime: new Date().toISOString()
+        });
+        openPermissionEvent = null;
+        permissionBtn.textContent = "🕐 استئذان خروج";
+        setStatus(`تم تسجيل العودة. مدة الاستئذان ${minutes} دقيقة وسيتم خصمها تلقائياً.`, "success");
+        await loadLastAction(employee);
       } else {
         permissionReason.value = "";
         permissionModal.classList.add("show");
         setTimeout(() => permissionReason.focus(), 50);
       }
     } catch (err) {
-      console.error(err);
-      setStatus("تعذر التحقق من حالة الاستئذان. حاول مرة أخرى.", "error");
-    } finally {
-      permissionBtn.disabled = false;
-      await refreshPermissionButton();
-    }
+      console.error(err); setStatus("تعذر تسجيل الاستئذان. راجع اتصال الإنترنت.", "error");
+    } finally { permissionBtn.disabled = false; }
   });
 
   permissionCancelBtn.addEventListener("click", () => permissionModal.classList.remove("show"));
   permissionModal.addEventListener("click", e => { if (e.target === permissionModal) permissionModal.classList.remove("show"); });
   permissionSaveBtn.addEventListener("click", async () => {
+    const employee = employeeSelect.value;
     const reason = permissionReason.value.trim();
     if (!reason) { setStatus("اكتب سبب الاستئذان أولاً", "error"); return; }
     permissionSaveBtn.disabled = true;
-    await recordEvent("permission_out", { reason });
-    permissionSaveBtn.disabled = false;
-    permissionModal.classList.remove("show");
-    await refreshPermissionButton();
+    try {
+      const now = new Date();
+      const ref = await addDoc(collection(db, EVENTS_COLLECTION), {
+        employeeName: employee, type: "permission_out", reason,
+        timestamp: serverTimestamp(), clientTime: now.toISOString()
+      });
+      openPermissionEvent = { id: ref.id, employeeName: employee, type: "permission_out", reason, clientTime: now.toISOString() };
+      permissionModal.classList.remove("show");
+      permissionBtn.textContent = "↩ تسجيل العودة من الاستئذان";
+      setStatus("تم تسجيل خروج الاستئذان. سجّل العودة عند رجوعك.", "success");
+      await loadLastAction(employee);
+    } catch (err) { console.error(err); setStatus("تعذر حفظ الاستئذان", "error"); }
+    finally { permissionSaveBtn.disabled = false; }
   });
 
   // ---------------------------------------------------------------
@@ -461,16 +476,16 @@
 
 <style>
   :root {
-    --bg: #eef7f7;
-    --surface: #ffffff;
-    --surface-raised: #f2f7fa;
-    --paper: #183b46;
-    --paper-dim: #607982;
-    --sage: #19a88b;
-    --sage-bright: #138b73;
-    --clay: #f39a4a;
-    --clay-bright: #c66a22;
-    --line: #d9e7e8;
+    --bg: #1f2a24;
+    --surface: #2a362e;
+    --surface-raised: #344139;
+    --paper: #f5f1e8;
+    --paper-dim: #cfc9b8;
+    --sage: #8fa876;
+    --sage-bright: #a4c187;
+    --clay: #c97b5b;
+    --clay-bright: #db8d6c;
+    --line: #3f4d43;
   }
 
   * { box-sizing: border-box; }
@@ -489,7 +504,9 @@
     align-items: center;
     justify-content: center;
     padding: 24px 16px;
-    background-image: radial-gradient(circle at 15% 10%, rgba(25,168,139,0.12), transparent 40%), radial-gradient(circle at 85% 90%, rgba(243,154,74,0.12), transparent 45%);
+    background-image:
+      radial-gradient(circle at 15% 10%, rgba(143,168,118,0.08), transparent 40%),
+      radial-gradient(circle at 85% 90%, rgba(201,123,91,0.07), transparent 45%);
   }
 
   .card {
@@ -499,7 +516,7 @@
     border: 1px solid var(--line);
     border-radius: 20px;
     padding: 32px 24px 28px;
-    box-shadow: 0 18px 48px rgba(21,73,82,0.12);
+    box-shadow: 0 20px 60px rgba(0,0,0,0.35);
   }
 
   .eyebrow {
@@ -602,14 +619,14 @@
 
   #checkInBtn {
     background: var(--sage);
-    color: #ffffff;
+    color: #16201a;
   }
 
   #checkInBtn:hover:not(:disabled) { filter: brightness(1.08); }
 
   #checkOutBtn {
     background: var(--clay);
-    color: #ffffff;
+    color: #241209;
   }
 
   #checkOutBtn:hover:not(:disabled) { filter: brightness(1.08); }
@@ -860,7 +877,7 @@
 
   <div class="logged-in-row">
     <h1>تسجيل الدخول</h1>
-
+    <div class="header-actions"></div>
   </div>
 
   <label for="loginNameSelect">اسمك</label>
@@ -916,7 +933,7 @@
   <div class="status" id="status"></div>
 
   <div class="footer-note">
-    اضغط الزرار المناسب عند بداية أو نهاية يوم عملك فقط
+    سجّل الحضور عند بداية العمل والانصراف عند نهايته. المطلوب 8 ساعات عمل فعلية يومياً، ويُحسب الاستئذان من وقت الخروج حتى العودة تلقائياً.
   </div>
 </div>
 
@@ -932,33 +949,14 @@
   </div>
 </div>
 
-<!-- نافذة بدء الاستئذان -->
+<!-- نافذة تسجيل خروج الاستئذان -->
 <div class="modal-overlay" id="permissionModal">
   <div class="modal-card">
     <h2>تسجيل استئذان خروج</h2>
-    <p style="margin:0 0 12px;color:var(--paper-dim);font-size:13px;">اكتب سبب الخروج، ثم اضغط تسجيل الخروج. عند العودة اضغط زر الاستئذان مرة أخرى لتسجيل العودة وحساب المدة تلقائيًا.</p>
-    <label for="permissionReason">سبب الاستئذان</label>
-    <input id="permissionReason" type="text" maxlength="120" placeholder="مثال: إحضار شيء من الخارج" style="width:100%;padding:13px;border:1px solid var(--line);border-radius:10px;font:inherit;box-sizing:border-box;margin-bottom:12px;">
+    <p style="margin:0 0 10px;color:#cfc9b8;font-size:13px">اكتب سبب الاستئذان. سجّل العودة عند رجوعك وسيحسب التطبيق المدة تلقائياً.</p>
+    <input id="permissionReason" type="text" maxlength="160" placeholder="مثال: إحضار شيء من الخارج" style="width:100%;padding:13px;border:1px solid #59675d;border-radius:10px;font-size:16px;background:#344139;color:#f5f1e8;box-sizing:border-box">
     <button class="modal-option" id="permissionSaveBtn">تسجيل الخروج للاستئذان</button>
     <button class="modal-cancel" id="permissionCancelBtn">إلغاء</button>
-  </div>
-</div>
-
-<!-- نافذة إعدادات الأدمن: روابط التقرير وإدارة الموظفين -->
-<div class="modal-overlay" id="adminModal">
-  <div class="modal-card">
-    <h2>⚙️ إعدادات الأدمن</h2>
-    <div class="modal-options">
-      <a class="modal-option" href="./report.html">
-        📊 التقرير الأسبوعي
-        <span class="modal-option-desc">مراجعة ساعات العمل والخصومات لكل الموظفين</span>
-      </a>
-      <a class="modal-option" href="./admin.html">
-        🔒 إدارة الموظفين
-        <span class="modal-option-desc">إضافة أو حذف أسماء الموظفين (يتطلب كلمة سر)</span>
-      </a>
-    </div>
-    <button class="modal-cancel" id="adminModalCancelBtn">إلغاء</button>
   </div>
 </div>
 

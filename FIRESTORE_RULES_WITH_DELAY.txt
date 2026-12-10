@@ -1,11 +1,26 @@
+// تنبيه أمني مهم:
+// هذه قواعد توافقية مؤقتة لتشغيل النسخة الحالية فقط، وليست حماية آمنة للإنتاج.
+// فهي تسمح بالقراءة والكتابة العامة ولا تحمي سجلات الموظفين أو الإدارة.
+// لا تنشرها باعتبارها قواعد آمنة. يلزم نقل تسجيل الدخول إلى Firebase Authentication
+// وربط صلاحية الإدارة بمطالبة role موثوقة قبل إغلاق الوصول العام.
+
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     match /attendance_events/{eventId} {
       allow read: if true;
       allow create: if request.resource.data.employeeName is string
-                    && request.resource.data.type in ["check_in", "check_out", "leave", "permission", "permission_out", "permission_return", "delay"]
-                    && (request.resource.data.type != "delay" || (request.resource.data.delayMinutes is int && request.resource.data.delayMinutes >= 5));
+                    && request.resource.data.type in [
+                      "check_in", "check_out", "leave", "permission", "delay",
+                      "permission_out", "permission_return", "employee_addition"
+                    ]
+                    && (request.resource.data.type != "delay" ||
+                        (request.resource.data.delayMinutes is int && request.resource.data.delayMinutes >= 5))
+                    && (request.resource.data.type != "permission_out" || request.resource.data.reason is string)
+                    && (request.resource.data.type != "permission_return" ||
+                        (request.resource.data.permissionStartId is string && request.resource.data.durationMinutes is int))
+                    && (request.resource.data.type != "employee_addition" ||
+                        (request.resource.data.additionType is string && request.resource.data.notes is string));
       allow update, delete: if false;
     }
     match /app_config/employees {

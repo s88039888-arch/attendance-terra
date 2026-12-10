@@ -244,7 +244,7 @@
   </div>
 
   <div id="adminScreen" class="card">
-    <h1>إدارة أسماء الموظفين</h1><div class="sub">حضور وانصراف الترعة</div>
+    <h1>إدارة أسماء الموظفين</h1>
 
     <div class="add-row">
       <input type="text" id="newNameInput" placeholder="اسم موظف جديد">
@@ -252,6 +252,25 @@
     </div>
 
     <div class="employee-list" id="employeeList"></div>
+
+    <hr style="border:0;border-top:1px solid var(--line);margin:22px 0">
+    <h2 style="font-size:19px;margin:0 0 12px">إضافات الموظف</h2>
+    <p style="color:var(--paper-dim);font-size:13px;margin:0 0 14px">سجّل تأخيراً أو إجازة أو إذناً أو غياباً أو ملاحظة إدارية، ويمكن تسجيلها مسبقاً لتجهيز التقرير.</p>
+    <label for="additionEmployee">الموظف</label>
+    <select id="additionEmployee" style="width:100%;padding:13px;border-radius:12px;background:var(--surface-raised);color:var(--paper);border:1px solid var(--line);font:inherit;margin-bottom:12px"></select>
+    <label for="additionDate">التاريخ</label>
+    <input type="date" id="additionDate" style="width:100%;padding:13px;border-radius:12px;background:var(--surface-raised);color:var(--paper);border:1px solid var(--line);font:inherit;margin-bottom:12px">
+    <label for="additionType">نوع الإضافة</label>
+    <select id="additionType" style="width:100%;padding:13px;border-radius:12px;background:var(--surface-raised);color:var(--paper);border:1px solid var(--line);font:inherit;margin-bottom:12px">
+      <option value="تأخير">تأخير</option><option value="إجازة">إجازة</option><option value="استئذان">استئذان</option><option value="انصراف مبكر">انصراف مبكر</option><option value="غياب">غياب</option><option value="ملاحظة إدارية">ملاحظة إدارية</option><option value="إضافة أخرى">إضافة أخرى</option>
+    </select>
+    <label for="additionAdminName">اسم المسؤول الذي سجّل الإضافة</label>
+    <input type="text" id="additionAdminName" maxlength="80" value="الإدارة">
+    <label for="additionNotes">التفاصيل / المدة بالدقائق عند الحاجة</label>
+    <input type="text" id="additionNotes" maxlength="300" placeholder="مثال: تأخير متوقع 20 دقيقة أو موعد طبي">
+    <label style="display:flex;align-items:center;gap:8px;margin:4px 0 14px"><input type="checkbox" id="additionPlanned" style="width:18px;height:18px"> معلومة مسبقة / متوقعة (لم تحدث بعد)</label>
+    <button id="saveAdditionBtn" style="width:100%;padding:13px;background:var(--sage);color:#16201a;font:inherit;font-weight:800">حفظ الإضافة</button>
+
     <div class="save-status" id="saveStatus"></div>
     <div class="debug-box" id="debugBox"></div>
 
@@ -261,7 +280,8 @@
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-app.js";
   import {
-    getFirestore, doc, getDoc, setDoc, deleteDoc, enableNetwork
+    getFirestore, doc, getDoc, setDoc, deleteDoc, enableNetwork,
+    collection, addDoc, Timestamp, serverTimestamp
   } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
 
   const firebaseConfig = {
@@ -378,6 +398,7 @@
       currentEmployees = [...DEFAULT_EMPLOYEES];
     }
     renderList();
+    refreshAdditionEmployees();
   }
 
   function renderList() {
@@ -427,6 +448,7 @@
       });
     });
 
+    refreshAdditionEmployees();
     document.querySelectorAll(".reset-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         if (busy) return;
@@ -492,6 +514,56 @@
     saveStatus.className = "save-status show " + kind;
     setTimeout(() => saveStatus.classList.remove("show"), 4000);
   }
+
+  // ---------------------------------------------------------------
+  // إضافات الموظف الإدارية (مع فصل المعلومة المتوقعة عن الفعلية)
+  // ---------------------------------------------------------------
+  const additionEmployee = document.getElementById("additionEmployee");
+  const additionDate = document.getElementById("additionDate");
+  const additionType = document.getElementById("additionType");
+  const additionNotes = document.getElementById("additionNotes");
+  const additionAdminName = document.getElementById("additionAdminName");
+  const additionPlanned = document.getElementById("additionPlanned");
+  const saveAdditionBtn = document.getElementById("saveAdditionBtn");
+  additionDate.value = new Date().toISOString().slice(0,10);
+
+  function refreshAdditionEmployees() {
+    additionEmployee.innerHTML = "";
+    currentEmployees.forEach(name => {
+      const option = document.createElement("option"); option.value = name; option.textContent = name;
+      additionEmployee.appendChild(option);
+    });
+  }
+
+  async function saveEmployeeAddition() {
+    const employee = additionEmployee.value;
+    const dateValue = additionDate.value;
+    const notes = additionNotes.value.trim();
+    if (!employee || !dateValue) { showStatus("اختر الموظف والتاريخ", "error"); return; }
+    if (!notes && additionType.value !== "إجازة" && additionType.value !== "غياب") { showStatus("اكتب تفاصيل الإضافة", "error"); return; }
+    saveAdditionBtn.disabled = true;
+    try {
+      const selectedDate = new Date(dateValue + "T12:00:00");
+      await addDoc(collection(db, "attendance_events"), {
+        employeeName: employee,
+        type: "employee_addition",
+        additionType: additionType.value,
+        notes,
+        planned: additionPlanned.checked,
+        eventDate: dateValue,
+        timestamp: Timestamp.fromDate(selectedDate),
+        createdAt: serverTimestamp(),
+        createdBy: additionAdminName.value.trim() || "الإدارة"
+      });
+      additionNotes.value = "";
+      additionPlanned.checked = false;
+      showStatus("تم حفظ الإضافة وستظهر في التقرير بالتاريخ المحدد", "success");
+    } catch (err) {
+      console.error(err);
+      showStatus("تعذر حفظ الإضافة: " + err.message, "error");
+    } finally { saveAdditionBtn.disabled = false; }
+  }
+  saveAdditionBtn.addEventListener("click", saveEmployeeAddition);
 
   addBtn.addEventListener("click", addEmployee);
   newNameInput.addEventListener("keydown", (e) => {

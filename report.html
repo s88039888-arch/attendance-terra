@@ -7,22 +7,23 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 
 <link rel="manifest" href="./manifest.json">
 <meta name="theme-color" content="#2563eb">
 
 <style>
   :root {
-    --bg: #eef7f7;
-    --surface: #ffffff;
-    --surface-raised: #f2f7fa;
-    --paper: #183b46;
-    --paper-dim: #607982;
-    --sage: #19a88b;
-    --sage-bright: #138b73;
-    --clay: #f39a4a;
-    --clay-bright: #c66a22;
-    --line: #d9e7e8;
+    --bg: #1f2a24;
+    --surface: #2a362e;
+    --surface-raised: #344139;
+    --paper: #f5f1e8;
+    --paper-dim: #cfc9b8;
+    --sage: #8fa876;
+    --sage-bright: #a4c187;
+    --clay: #c97b5b;
+    --clay-bright: #db8d6c;
+    --line: #3f4d43;
   }
 
   * { box-sizing: border-box; }
@@ -47,7 +48,7 @@
     border-radius: 20px;
     padding: 24px;
     margin-bottom: 20px;
-    box-shadow: 0 18px 48px rgba(21,73,82,0.10);
+    box-shadow: 0 20px 60px rgba(0,0,0,0.25);
   }
 
   h1 {
@@ -236,6 +237,15 @@
   .detail-panel.show { display: block; }
   .detail-panel div { padding: 3px 0; border-bottom: 1px dashed var(--line); }
   .detail-panel div:last-child { border-bottom: none; }
+
+  @media print {
+    body { background:#fff !important; color:#111 !important; padding:0 !important; }
+    .card { background:#fff !important; color:#111 !important; box-shadow:none !important; border:1px solid #ddd !important; }
+    .controls,.quick-ranges,.actions-row button,.back-link { display:none !important; }
+    table { color:#111 !important; }
+    th,td { color:#111 !important; border-color:#ccc !important; }
+    .detail-panel { display:block !important; color:#111 !important; }
+  }
 </style>
 </head>
 <body>
@@ -255,6 +265,7 @@
         <label for="toDate">إلى تاريخ</label>
         <input type="date" id="toDate">
       </div>
+      <div class="field"><label for="employeeFilter">الموظف (اختياري)</label><select id="employeeFilter"><option value="">كل الموظفين</option></select></div>
       <button class="btn btn-primary" id="loadBtn">عرض التقرير</button>
     </div>
 
@@ -266,14 +277,19 @@
     </div>
 
     <div class="assumption">
-      ⚠️ <strong>ملحوظة على طريقة الحساب:</strong> لو موظف سجّل حضور بدون انصراف مقابل في نفس اليوم، بيتم افتراض <strong>8 ساعات عمل</strong> تلقائيًا من وقت الحضور (الأيام دي هتتحدد بعلامة "⚠ بدون انصراف" في التفاصيل). دقائق التأخير والاستئذان وأيام الإجازة (8 ساعات لكل يوم إجازة) بتتخصم كلها من إجمالي ساعات العمل للوصول للساعات الصافية.
+      <strong>طريقة الحساب:</strong> المطلوب 8 ساعات عمل فعلية في يوم العمل. تُحسب المدة من الحضور إلى الانصراف حتى لو تعدّى منتصف الليل، ويُخصم الاستئذان الفعلي بين الخروج والعودة. لا تُفترض ساعات عند نسيان الانصراف؛ تظهر الحالة للمراجعة. التأخير والإضافات الإدارية تظهر كملاحظات مستقلة حتى لا يتكرر الخصم.
     </div>
   </div>
 
   <div class="card">
     <div class="actions-row">
       <div id="rangeLabel" style="font-weight:700; font-size:14px;"></div>
-      <button class="btn btn-secondary" id="exportBtn" disabled>⬇ تنزيل Excel</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-secondary" id="exportBtn" disabled>⬇ تنزيل Excel</button>
+        <button class="btn btn-secondary" id="imageBtn" disabled>🖼 صورة التقرير</button>
+        <button class="btn btn-secondary" id="pdfBtn" disabled>📄 حفظ PDF</button>
+        <button class="btn btn-secondary" id="whatsAppBtn" disabled>مشاركة واتساب</button>
+      </div>
     </div>
     <div class="table-scroll">
       <table id="reportTable" style="display:none;">
@@ -286,6 +302,7 @@
             <th>خصم الاستئذان</th>
             <th>خصم الإجازات</th>
             <th>الساعات الصافية</th>
+            <th>المتبقي من 8 ساعات</th>
             <th>إجازات</th>
             <th></th>
           </tr>
@@ -317,7 +334,6 @@
   };
 
   // ⚠️ لو موظف نسي يسجل انصراف، هيتحسب له هذا العدد من الساعات تلقائيًا من وقت الحضور
-  const DEFAULT_HOURS_IF_NO_CHECKOUT = 8;
 
   const connStatus = document.getElementById("connStatus");
   let db;
@@ -335,8 +351,12 @@
 
   const fromDateInput = document.getElementById("fromDate");
   const toDateInput = document.getElementById("toDate");
+  const employeeFilter = document.getElementById("employeeFilter");
   const loadBtn = document.getElementById("loadBtn");
   const exportBtn = document.getElementById("exportBtn");
+  const imageBtn = document.getElementById("imageBtn");
+  const pdfBtn = document.getElementById("pdfBtn");
+  const whatsAppBtn = document.getElementById("whatsAppBtn");
   const reportTable = document.getElementById("reportTable");
   const reportBody = document.getElementById("reportBody");
   const reportEmpty = document.getElementById("reportEmpty");
@@ -420,113 +440,81 @@
   // المنطق الأساسي: تجميع الأحداث لكل موظف وحساب الساعات
   // ---------------------------------------------------------------
   function computeReport(events) {
-    // تجميع حسب الموظف
     const byEmployee = {};
-    events.forEach((ev) => {
-      if (!byEmployee[ev.employeeName]) byEmployee[ev.employeeName] = [];
-      byEmployee[ev.employeeName].push(ev);
+    events.forEach(ev => {
+      if (!ev.employeeName) return;
+      (byEmployee[ev.employeeName] ||= []).push(ev);
     });
-
     const results = [];
-
-    Object.keys(byEmployee).sort().forEach((name) => {
-      const evs = byEmployee[name].sort((a, b) => eventDateObj(a) - eventDateObj(b));
-
-      // تقسيم الأحداث حسب اليوم (تاريخ محلي)
-      const byDay = {};
-      evs.forEach((ev) => {
-        const d = eventDateObj(ev);
-        const key = toInputDate(d);
-        if (!byDay[key]) byDay[key] = [];
-        byDay[key].push(ev);
-      });
-
-      let totalWorkedHours = 0;
-      let totalDelayMinutes = 0;
-      let totalPermissionMinutes = 0;
-      let leaveDays = 0;
-      let presentDays = 0;
-      const dayDetails = [];
-
-      Object.keys(byDay).sort().forEach((dayKey) => {
-        const dayEvents = byDay[dayKey];
-        const checkIn = dayEvents.find((e) => e.type === "check_in");
-        const checkOut = [...dayEvents].reverse().find((e) => e.type === "check_out");
-        const delays = dayEvents.filter((e) => e.type === "delay");
-        const permissionStarts = dayEvents.filter((e) => e.type === "permission_out");
-        const permissionReturns = dayEvents.filter((e) => e.type === "permission_return");
-        const legacyPermissions = dayEvents.filter((e) => e.type === "permission");
-        const leaves = dayEvents.filter((e) => e.type === "leave");
-
-        delays.forEach((d) => { totalDelayMinutes += Number(d.delayMinutes) || 0; });
-        const permissionNotes = [];
-        let returnIndex = 0;
-        permissionStarts.forEach((start) => {
-          const startTime = eventDateObj(start);
-          const nextReturn = permissionReturns.find((ret, idx) => idx >= returnIndex && eventDateObj(ret) >= startTime);
-          if (nextReturn) {
-            const minutes = Math.max(0, Math.round((eventDateObj(nextReturn) - startTime) / 60000));
-            totalPermissionMinutes += minutes;
-            permissionNotes.push(`${start.reason || "استئذان"}: ${minutes} دقيقة`);
-            returnIndex = permissionReturns.indexOf(nextReturn) + 1;
-          } else {
-            permissionNotes.push(`استئذان مفتوح: ${start.reason || "بدون تحديد"} (بانتظار تسجيل العودة)`);
+    Object.keys(byEmployee).sort().forEach(name => {
+      const evs = byEmployee[name].sort((a,b) => eventDateObj(a)-eventDateObj(b));
+      const days = {};
+      const dayFor = key => (days[key] ||= { date:key, checkIn:null, checkOut:null, hours:0, delayMin:0, permissionMinutes:0, permissionNote:[], additions:[], leave:false, noCheckout:false });
+      let activeShift = null;
+      const permissionStarts = new Map();
+      evs.forEach(ev => {
+        const dt = eventDateObj(ev);
+        const key = ev.eventDate || toInputDate(dt);
+        const day = dayFor(key);
+        if (ev.type === "check_in") {
+          if (!activeShift) { activeShift = { start:dt, dayKey:key }; day.checkIn = dt; }
+        } else if (ev.type === "check_out") {
+          if (activeShift) {
+            const end = dt < activeShift.start ? new Date(dt.getTime()+86400000) : dt;
+            const shiftDay = dayFor(activeShift.dayKey);
+            shiftDay.checkOut = end;
+            shiftDay.hours += Math.max(0,(end-activeShift.start)/3600000);
+            activeShift = null;
           }
-        });
-        legacyPermissions.forEach(p => {
-          const dur = p.durationMinutes;
-          if (dur !== "no_return") totalPermissionMinutes += Number(dur) || 0;
-          permissionNotes.push(dur === "no_return" ? "استئذان قديم بدون عودة" : `استئذان قديم ${dur} د`);
-        });
-        if (leaves.length > 0) leaveDays += 1;
-
-        if (checkIn) {
-          presentDays += 1;
-          const inTime = eventDateObj(checkIn);
-          let outTime;
-          let noCheckout = false;
-          if (checkOut) {
-            outTime = eventDateObj(checkOut);
-          } else {
-            outTime = new Date(inTime.getTime() + DEFAULT_HOURS_IF_NO_CHECKOUT * 3600 * 1000);
-            noCheckout = true;
+        } else if (ev.type === "delay") {
+          day.delayMin += Number(ev.delayMinutes)||0;
+        } else if (ev.type === "permission_out") {
+          permissionStarts.set(ev.id, { start:dt, dayKey:key, reason:ev.reason||"" });
+          day.permissionNote.push(`خروج استئذان: ${ev.reason||"بدون سبب مسجل"} (بانتظار العودة)`);
+        } else if (ev.type === "permission_return") {
+          const st = permissionStarts.get(ev.permissionStartId);
+          if (st) {
+            const mins = Math.max(0, Number(ev.durationMinutes) || Math.round((dt-st.start)/60000));
+            const pd = dayFor(st.dayKey); pd.permissionMinutes += mins;
+            const pendingText = `خروج استئذان: ${st.reason} (بانتظار العودة)`;
+            const pendingIndex = pd.permissionNote.indexOf(pendingText);
+            if (pendingIndex >= 0) pd.permissionNote.splice(pendingIndex, 1);
+            pd.permissionNote.push(`استئذان ${mins} دقيقة: ${st.reason}`);
+            permissionStarts.delete(ev.permissionStartId);
           }
-          let hours = (outTime - inTime) / 3600000;
-          if (hours < 0) hours = 0;
-          totalWorkedHours += hours;
-
-          dayDetails.push({
-            date: dayKey,
-            checkIn: inTime,
-            checkOut: noCheckout ? null : outTime,
-            hours,
-            noCheckout,
-            delayMin: delays.reduce((s, d) => s + (Number(d.delayMinutes) || 0), 0),
-            permissionNote: permissionNotes.join("، ")
-          });
-        } else if (leaves.length > 0) {
-          dayDetails.push({ date: dayKey, leave: true });
+        } else if (ev.type === "permission") {
+          if (ev.durationMinutes !== "no_return") day.permissionMinutes += Number(ev.durationMinutes)||0;
+        } else if (ev.type === "leave") {
+          day.leave = true;
+        } else if (ev.type === "employee_addition") {
+          day.additions.push({ type:ev.additionType||"إضافة", notes:ev.notes||"", planned:!!ev.planned, createdBy:ev.createdBy||"الإدارة" });
+          if (!ev.planned && ["إجازة","غياب"].includes(ev.additionType)) day.leave = true;
         }
       });
+      if (activeShift) dayFor(activeShift.dayKey).noCheckout = true;
 
-      const delayHours = totalDelayMinutes / 60;
-      const permissionHours = totalPermissionMinutes / 60;
-      const leaveHours = leaveDays * DEFAULT_HOURS_IF_NO_CHECKOUT;
-      const netHours = Math.max(0, totalWorkedHours - delayHours - permissionHours - leaveHours);
-
-      results.push({
-        name,
-        presentDays,
-        leaveDays,
-        totalWorkedHours,
-        delayHours,
-        permissionHours,
-        leaveHours,
-        netHours,
-        dayDetails
-      });
+      let totalWorkedHours=0, totalDelayMinutes=0, totalPermissionMinutes=0, leaveDays=0, presentDays=0;
+      const dayDetails = Object.keys(days).sort().map(key => {
+        const d=days[key];
+        if (d.checkIn) presentDays++;
+        if (d.leave) leaveDays++;
+        if (d.checkIn && d.checkOut) {
+          // الاستئذان يخصم من وقت الدوام الفعلي، ولا يُخصم مرتين.
+          d.hours=Math.max(0,d.hours-d.permissionMinutes/60);
+          totalWorkedHours+=d.hours;
+        }
+        totalDelayMinutes+=d.delayMin;
+        totalPermissionMinutes+=d.permissionMinutes;
+        d.permissionNote=d.permissionNote.join("، ");
+        return d;
+      }).filter(d => d.checkIn || d.leave || d.delayMin || d.permissionNote || d.additions.length);
+      const targetHours=presentDays*8;
+      const delayHours=totalDelayMinutes/60;
+      const permissionHours=totalPermissionMinutes/60;
+      const leaveHours=leaveDays*8;
+      const netHours=totalWorkedHours;
+      results.push({name,presentDays,leaveDays,totalWorkedHours,delayHours,permissionHours,leaveHours,netHours,targetHours,remainingHours:Math.max(0,targetHours-netHours),dayDetails});
     });
-
     return results;
   }
 
@@ -549,6 +537,7 @@
 
     const fromDate = new Date(fromVal + "T00:00:00");
     const toDate = new Date(toVal + "T23:59:59");
+    toDate.setDate(toDate.getDate() + 1);
 
     try {
       const q = query(
@@ -558,9 +547,19 @@
         orderBy("timestamp", "asc")
       );
       const snap = await getDocs(q);
-      const events = snap.docs.map((d) => d.data());
+      const nextDay = new Date(toVal + "T00:00:00"); nextDay.setDate(nextDay.getDate() + 1);
+      const nextDayKey = toInputDate(nextDay);
+      const events = snap.docs.map((d) => d.data()).filter(ev => {
+        const key = ev.eventDate || toInputDate(eventDateObj(ev));
+        return key <= toVal || (key === nextDayKey && ["check_out", "permission_return"].includes(ev.type));
+      });
 
-      lastResults = computeReport(events);
+      const names = [...new Set(events.map(e => e.employeeName).filter(Boolean))].sort();
+      const previousFilter = employeeFilter.value;
+      employeeFilter.innerHTML = '<option value="">كل الموظفين</option>' + names.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join("");
+      employeeFilter.value = names.includes(previousFilter) ? previousFilter : "";
+      const computed = computeReport(events);
+      lastResults = employeeFilter.value ? computed.filter(r => r.name === employeeFilter.value) : computed;
       lastRangeText = `من ${fromVal} إلى ${toVal}`;
       rangeLabel.textContent = lastRangeText;
       renderTable(lastResults);
@@ -569,18 +568,18 @@
         reportTable.style.display = "none";
         reportEmpty.style.display = "block";
         reportEmpty.textContent = "لا يوجد بيانات حضور في الفترة دي";
-        exportBtn.disabled = true;
+        exportBtn.disabled = imageBtn.disabled = pdfBtn.disabled = whatsAppBtn.disabled = true;
       } else {
         reportTable.style.display = "table";
         reportEmpty.style.display = "none";
-        exportBtn.disabled = false;
+        exportBtn.disabled = imageBtn.disabled = pdfBtn.disabled = whatsAppBtn.disabled = false;
       }
     } catch (err) {
       console.error(err);
       reportEmpty.textContent = "حصل خطأ في تحميل البيانات: " + err.message;
       reportEmpty.style.display = "block";
       reportTable.style.display = "none";
-      exportBtn.disabled = true;
+      exportBtn.disabled = imageBtn.disabled = pdfBtn.disabled = whatsAppBtn.disabled = true;
     }
 
     loadBtn.disabled = false;
@@ -612,6 +611,7 @@
         <td class="num">${r.permissionHours > 0 ? "-" + formatHM(r.permissionHours) : "—"}</td>
         <td class="num">${r.leaveHours > 0 ? "-" + formatHM(r.leaveHours) : "—"}</td>
         <td class="num"><strong>${formatHM(r.netHours)}</strong>${hasNoCheckout ? '<span class="flag warn">⚠ بدون انصراف</span>' : ""}</td>
+        <td class="num">${formatHM(r.remainingHours)}</td>
         <td class="num">${r.leaveDays || "—"}</td>
         <td><button class="detail-toggle" data-idx="${idx}">تفاصيل</button></td>
       `;
@@ -619,7 +619,7 @@
 
       const detailRow = document.createElement("tr");
       const detailCell = document.createElement("td");
-      detailCell.colSpan = 9;
+      detailCell.colSpan = 10;
       detailCell.style.border = "none";
       detailCell.style.paddingTop = "0";
       const panel = document.createElement("div");
@@ -629,13 +629,16 @@
         panel.innerHTML = `<div>لا يوجد تفاصيل</div>`;
       } else {
         panel.innerHTML = r.dayDetails.map((d) => {
-          if (d.leave) return `<div>${d.date}: إجازة</div>`;
-          const inStr = d.checkIn.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
+          if (d.leave && !d.checkIn) return `<div>${d.date}: إجازة</div>`;
+          const inStr = d.checkIn ? d.checkIn.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" }) : "—";
           const outStr = d.checkOut ? d.checkOut.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" }) : "—";
           const extra = [];
-          if (d.noCheckout) extra.push(`⚠ بدون انصراف (افتُرض ${DEFAULT_HOURS_IF_NO_CHECKOUT} ساعات)`);
+          if (d.noCheckout) extra.push("⚠ بدون انصراف — لم تُحتسب ساعات افتراضية");
           if (d.delayMin > 0) extra.push(`تأخير ${d.delayMin} د`);
           if (d.permissionNote) extra.push(d.permissionNote);
+          if (d.additions?.length) extra.push(d.additions.map(a => `${a.planned ? "مسبق/متوقع" : "فعلي"}: ${a.type} ${a.notes}`).join("؛ "));
+          if (d.noCheckout) extra.push("بانتظار تسجيل الانصراف — لم تُحتسب ساعات افتراضية");
+          if (!d.checkIn && !d.leave) return `<div>${d.date}: ${extra.join("، ") || "إضافة إدارية"}</div>`;
           return `<div>${d.date}: ${inStr} → ${outStr} (${formatHM(d.hours)})${extra.length ? " — " + extra.join("، ") : ""}</div>`;
         }).join("");
       }
@@ -662,6 +665,7 @@
       <td class="num">${sumPermission > 0 ? "-" + formatHM(sumPermission) : "—"}</td>
       <td class="num">${sumLeaveHours > 0 ? "-" + formatHM(sumLeaveHours) : "—"}</td>
       <td class="num">${formatHM(sumNet)}</td>
+      <td class="num">—</td>
       <td class="num">${sumLeave || "—"}</td>
       <td></td>
     `;
@@ -702,6 +706,10 @@
     const detailRows = [];
     lastResults.forEach((r) => {
       r.dayDetails.forEach((d) => {
+        if (!d.checkIn && !d.leave) {
+          detailRows.push({"الموظف":r.name,"اليوم":d.date,"النوع":"إضافات إدارية","التفاصيل":(d.additions||[]).map(a=>`${a.planned?"مسبق":"فعلي"} ${a.type}: ${a.notes}`).join("؛ ")});
+          return;
+        }
         if (d.leave) {
           detailRows.push({ "الموظف": r.name, "اليوم": d.date, "النوع": "إجازة" });
           return;
@@ -713,7 +721,8 @@
           "وقت الانصراف": d.checkOut ? d.checkOut.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" }) : "بدون تسجيل",
           "الساعات": Number(d.hours.toFixed(2)),
           "تأخير (دقيقة)": d.delayMin || 0,
-          "استئذان": d.permissionNote || ""
+          "استئذان": d.permissionNote || "",
+          "إضافات إدارية": (d.additions||[]).map(a=>`${a.planned?"مسبق/متوقع":"فعلي"} — ${a.type}: ${a.notes} — بواسطة ${a.createdBy}`).join("؛ ")
         });
       });
     });
@@ -730,7 +739,38 @@
     XLSX.writeFile(wb, filename);
   });
 
+  // صورة قابلة للمشاركة، وPDF عبر نافذة الطباعة
+  async function makeReportImage() {
+    const target = reportTable.closest(".card");
+    const canvas = await html2canvas(target, { backgroundColor: "#2a362e", scale: 2, useCORS: true });
+    return new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+  }
+  imageBtn.addEventListener("click", async () => {
+    try {
+      imageBtn.disabled = true;
+      const blob = await makeReportImage();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href=url; a.download=`تقرير_الحضور_${fromDateInput.value}.png`; a.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1500);
+    } catch(e) { alert("تعذر إنشاء صورة التقرير: "+e.message); }
+    finally { imageBtn.disabled = false; }
+  });
+  pdfBtn.addEventListener("click", () => window.print());
+  whatsAppBtn.addEventListener("click", async () => {
+    try {
+      const blob = await makeReportImage();
+      const file = new File([blob], `تقرير_الحضور_${fromDateInput.value}.png`, {type:"image/png"});
+      if (navigator.canShare && navigator.canShare({files:[file]})) await navigator.share({files:[file], title:"تقرير الحضور والانصراف", text:lastRangeText});
+      else {
+        const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=file.name; a.click();
+        setTimeout(()=>URL.revokeObjectURL(url),1500);
+        alert("تم تنزيل صورة التقرير. افتح واتساب وأرفق الصورة في المحادثة.");
+      }
+    } catch(e) { if(e.name!=="AbortError") alert("تعذرت المشاركة: "+e.message); }
+  });
+
   loadBtn.addEventListener("click", loadReport);
+  employeeFilter.addEventListener("change", loadReport);
 
   // تحميل أولي
   loadReport();

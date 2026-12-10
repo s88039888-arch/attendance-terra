@@ -1,15 +1,15 @@
 {
   "name": "حضور وانصراف الترعة",
-  "short_name": "حضور وانصراف الترعة",
-  "description": "تطبيق حضور وانصراف الموظفين وإدارة ساعات العمل الفعلية.",
+  "short_name": "حضور وانصراف",
+  "description": "تطبيق تسجيل الحضور والانصراف والاستئذانات وتقارير الموظفين.",
   "lang": "ar",
   "dir": "rtl",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#eef7f7",
-  "theme_color": "#19a88b",
+  "background_color": "#1f2a24",
+  "theme_color": "#1f2a24",
   "categories": [
     "business",
     "productivity"
